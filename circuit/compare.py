@@ -1,67 +1,155 @@
-"""What each kind of part is, and checks that a typed-in file makes sense."""
+"""Decide what is wrong with a built circuit. No wording lives here."""
 
-from circuit.breadboard import hole_to_node
+from dataclasses import dataclass, field
+from itertools import permutations, product
 
-# How many legs each kind of part has.
-PIN_COUNT = {
-    "source": 2, "resistor": 2, "led": 2, "diode": 2,
-    "capacitor": 2, "cap_pol": 2, "inductor": 2, "pot": 3,
-}
+from circuit.components import POLARISED, SYMMETRIC, UNITS
 
-# Parts whose legs can be read in reverse order without changing the circuit.
-# Reversing a pot's pin list keeps the wiper (the middle pin) in the middle,
-# so swapping its two ends counts as "the same" too.
-SYMMETRIC = {"resistor", "capacitor", "inductor", "pot"}
+VALUE_PENALTY = 0.5   # smaller than any wiring fault, so wiring always wins
 
-# Parts that only work one way round.
-POLARISED = {"led", "diode", "cap_pol", "source"}
-
-# Parts whose value we compare, and the unit used in messages.
-UNITS = {"resistor": "ohms", "pot": "ohms", "capacitor": "F",
-         "cap_pol": "F", "inductor": "H"}
+SEVERITY = {"supply_short": 0, "missing": 1, "extra": 1, "short": 2,
+            "broken": 3, "reversed": 4, "value": 5, "unknown_value": 6}
 
 
-def validate(parts, key):
+@dataclass
+class Problem:
+    code: str                                     # a key of SEVERITY
+    parts: list = field(default_factory=list)     # design names involved
+    details: dict = field(default_factory=dict)   # what explain.py fills in
+
+
+def value_matches(expected, actual, tolerance=0.05):
+    """True, False, or None when we cannot tell."""
+    if expected is None:
+        return True
+    if actual is None:
+        return None
+    return abs(actual - expected) <= tolerance * expected
+
+
+def problems(expected, built, pairing, flips):
     """
-    Check a list of parts loaded from JSON. key is "nets" for a design file
-    and "holes" for a built file. Raises ValueError with a clear message.
+    One interpretation: design part i is played by built part pairing[i],
+    read in reverse if flips[i]. Returns (broken, shorts):
+      broken: net  -> {node: [pins]}  for nets spread over 2+ nodes
+      shorts: node -> {net:  [pins]}  for nodes holding 2+ nets
+    A pin is (design index, design pin, built index, built pin).
     """
-    if not isinstance(parts, list) or not parts:
-        raise ValueError("the file needs a non-empty list called 'parts'")
-    seen = set()
-    for part in parts:
-        name, kind = part.get("name"), part.get("kind")
-        if not name:
-            raise ValueError(f"a part has no name: {part}")
-        if name in seen:
-            raise ValueError(f"two parts are called {name}")
-        seen.add(name)
-        if kind not in PIN_COUNT:
-            raise ValueError(f"{name}: unknown kind {kind!r}")
-        pins = part.get(key, [])
-        if len(pins) != PIN_COUNT[kind]:
-            raise ValueError(f"{name}: a {kind} needs {PIN_COUNT[kind]} {key}, "
-                             f"got {len(pins)}")
-        if key == "holes":
-            for hole in pins:
-                check_hole(hole, name)
-        value = part.get("value")
-        if value is not None and not isinstance(value, (int, float)):
-            raise ValueError(f"{name}: value must be a number, got {value!r}")
+    nodes_of_net, nets_on_node = {}, {}
+    for i, ((_, _, nets), j, flip) in enumerate(zip(expected, pairing, flips)):
+        nodes = built[j][2]
+        for pin, net in enumerate(nets):
+            built_pin = len(nodes) - 1 - pin if flip else pin
+            node = nodes[built_pin]
+            label = (i, pin, j, built_pin)
+            nodes_of_net.setdefault(net, {}).setdefault(node, []).append(label)
+            nets_on_node.setdefault(node, {}).setdefault(net, []).append(label)
+    broken = {n: v for n, v in nodes_of_net.items() if len(v) > 1}
+    shorts = {n: v for n, v in nets_on_node.items() if len(v) > 1}
+    return broken, shorts
 
 
-def validate_wires(wires):
-    """Each wire must be a pair of real hole names."""
-    for wire in wires:
-        if len(wire) != 2:
-            raise ValueError(f"a wire needs exactly two holes: {wire}")
-        for hole in wire:
-            check_hole(hole, f"wire {wire}")
+def score(broken, shorts):
+    """Number of extra nodes per net plus extra nets per node. 0 is perfect."""
+    return (sum(len(v) - 1 for v in broken.values())
+            + sum(len(v) - 1 for v in shorts.values()))
 
 
-def check_hole(hole, owner):
-    """Raise a clear error if hole is not a real hole name."""
-    try:
-        hole_to_node(hole)
-    except (ValueError, IndexError):
-        raise ValueError(f"{owner}: {hole!r} is not a hole name") from None
+def value_misses(expected, built, pairing, exp_values, built_values):
+    """How many paired parts have a value that is definitely wrong."""
+    misses = 0
+    for (name, kind, _), j in zip(expected, pairing):
+        if kind in UNITS:
+            if value_matches(exp_values.get(name), built_values.get(built[j][0])) is False:
+                misses += 1
+    return misses
+
+
+def best_match(expected, built, exp_values=None, built_values=None):
+    """Try every pairing and every allowed flip; return (score, pairing, flips)."""
+    exp_values, built_values = exp_values or {}, built_values or {}
+    best = None
+    for pairing in permutations(range(len(built)), len(expected)):
+        if any(e[1] != built[j][1] for e, j in zip(expected, pairing)):
+            continue
+        misses = value_misses(expected, built, pairing, exp_values, built_values)
+        choices = [(False, True) if e[1] in SYMMETRIC else (False,) for e in expected]
+        for flips in product(*choices):
+            s = score(*problems(expected, built, pairing, flips)) + VALUE_PENALTY * misses
+            if best is None or s < best[0]:
+                best = (s, pairing, flips)
+    return best
+
+
+def check(design, built):
+    """Compare two Netlists. Returns a list of Problems, most serious first."""
+    expected, board = design.parts, built.parts
+
+    # 1. A shorted supply is dangerous and makes everything else meaningless.
+    #    Nodes are already union-find roots, so equal nodes = supply_shorted.
+    for name, kind, nodes in board:
+        if kind == "source" and nodes[0] == nodes[1]:
+            return [Problem("supply_short", [name], {"part": name,
+                    "where": " and ".join(built.holes[name])})]
+
+    # 2. Without equal counts there is no pairing to try.
+    found = []
+    for kind in sorted({p[1] for p in expected + board}):
+        want = sum(p[1] == kind for p in expected)
+        have = sum(p[1] == kind for p in board)
+        if want != have:
+            code = "missing" if have < want else "extra"
+            found.append(Problem(code, [], {"kind": kind, "want": want, "have": have}))
+    if found:
+        return found
+
+    # 3. The fairest reading of what the builder meant.
+    _, pairing, flips = best_match(expected, board, design.values, built.values)
+    flips = list(flips)
+
+    def wiring(f):
+        return score(*problems(expected, board, pairing, f))
+
+    # 4. Reversed parts: flipping a polarised part that lowers the score means
+    #    "it's in backwards" explains those faults better. Supplies go last.
+    order = sorted(range(len(expected)), key=lambda i: expected[i][1] == "source")
+    for i in order:
+        name, kind, _ = expected[i]
+        if kind in POLARISED:
+            trial = flips.copy()
+            trial[i] = True
+            if wiring(trial) < wiring(flips):
+                flips = trial
+                found.append(Problem("reversed", [name], {"part": name, "kind": kind}))
+
+    # 5. Whatever wiring faults remain.
+    def pin_text(label):
+        i, pin, j, built_pin = label
+        bname = board[j][0]
+        hole = built.holes.get(bname, ["?"] * (built_pin + 1))[built_pin]
+        return f"{expected[i][0]} pin {pin + 1} (hole {hole})"
+
+    broken, shorts = problems(expected, board, pairing, flips)
+    for net, nodes in broken.items():
+        groups = [[pin_text(p) for p in pins] for pins in nodes.values()]
+        names = sorted({expected[p[0]][0] for pins in nodes.values() for p in pins})
+        found.append(Problem("broken", names, {"net": net, "groups": groups}))
+    for node, nets in shorts.items():
+        groups = [[pin_text(p) for p in pins] for pins in nets.values()]
+        names = sorted({expected[p[0]][0] for pins in nets.values() for p in pins})
+        found.append(Problem("short", names, {"node": node, "groups": groups}))
+
+    # 6. Values, using the same pairing.
+    for (name, kind, _), j in zip(expected, pairing):
+        if kind not in UNITS:
+            continue
+        want, have = design.values.get(name), built.values.get(board[j][0])
+        verdict = value_matches(want, have)
+        details = {"part": name, "kind": kind, "unit": UNITS[kind],
+                   "expected": want, "actual": have}
+        if verdict is False:
+            found.append(Problem("value", [name], details))
+        elif verdict is None:
+            found.append(Problem("unknown_value", [name], details))
+
+    return sorted(found, key=lambda p: SEVERITY[p.code])

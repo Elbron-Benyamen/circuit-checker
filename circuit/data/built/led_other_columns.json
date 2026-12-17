@@ -1,0 +1,39 @@
+{
+  "parts": [
+    {
+      "name": "bat",
+      "kind": "source",
+      "holes": [
+        "+1",
+        "-1"
+      ]
+    },
+    {
+      "name": "r",
+      "kind": "resistor",
+      "holes": [
+        "f15",
+        "f19"
+      ],
+      "value": 330
+    },
+    {
+      "name": "led",
+      "kind": "led",
+      "holes": [
+        "g19",
+        "g22"
+      ]
+    }
+  ],
+  "wires": [
+    [
+      "+1",
+      "h15"
+    ],
+    [
+      "h22",
+      "-1"
+    ]
+  ]
+}
