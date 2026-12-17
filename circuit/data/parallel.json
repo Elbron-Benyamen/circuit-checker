@@ -1,0 +1,8 @@
+{
+  "parts": [
+    {"name": "V1", "kind": "source",   "nets": ["vcc", "gnd"]},
+    {"name": "R1", "kind": "resistor", "nets": ["vcc", "mid"], "value": 680},
+    {"name": "R2", "kind": "resistor", "nets": ["vcc", "mid"], "value": 680},
+    {"name": "D1", "kind": "led",      "nets": ["mid", "gnd"]}
+  ]
+}
