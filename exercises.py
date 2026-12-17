@@ -10,4 +10,5 @@ def parse_hole(hole):
 def bands_to_ohms(first, second, multiplier):
     colour = {"black": 0, "brown": 1, "red": 2, "orange": 3, "yellow": 4, 
          "green": 5, "blue": 6, "violet": 7, "grey": 8, "white": 9, }
-    return (colour[first] * 10 + colour[second]) * 10 **colour[multiplier]
+    return (colour[first] * 10 + colour[second]) * 10 ** colour[multiplier]
+
