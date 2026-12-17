@@ -17,4 +17,31 @@ def hole_to_node(hole):
         return f"R{column}"
     raise ValueError(f"unknown hole {hole}")
 
-print(hole_to_node("c9"), hole_to_node("g9"), hole_to_node("+1"))
+class UnionFind:
+    """Keeps track of which nodes have been joined together."""
+
+    def __init__(self):
+        self.parent = {}
+
+    def find(self, x):
+        """Return the representative (root) of the group containing x."""
+        self.parent.setdefault(x, x)
+        while self.parent[x] != x:
+            self.parent[x] = self.parent[self.parent[x]]   # shorten the chain
+            x = self.parent[x]
+        return x
+
+    def union(self, a, b):
+        """Join the groups containing a and b."""
+        self.parent[self.find(a)] = self.find(b)
+
+    def connected(self, a, b):
+        return self.find(a) == self.find(b)
+
+
+def merge_wires(wires):
+    """Take a list of (hole, hole) wires and return a UnionFind of nodes."""
+    uf = UnionFind()
+    for hole_a, hole_b in wires:
+        uf.union(hole_to_node(hole_a), hole_to_node(hole_b))
+    return uf
