@@ -30,7 +30,7 @@ class UnionFind:
         self.parent = {}
 
     def find(self, x):
-        """Return the representative (root) of the group containing x."""
+        # Return the representative (root) of the group containing x.
         self.parent.setdefault(x, x)
         while self.parent[x] != x:
             self.parent[x] = self.parent[self.parent[x]]
@@ -38,15 +38,15 @@ class UnionFind:
         return x
 
     def union(self, a, b):
-        """Join the groups containing a and b."""
+        # Join the groups containing a and b.
         self.parent[self.find(a)] = self.find(b)
 
     def connected(self, a, b):
-        """True if nodes a and b are in the same group (takes NODE names)."""
+        #True if nodes a and b are in the same group (takes NODE names).
         return self.find(a) == self.find(b)
 
     def holes_connected(self, hole_a, hole_b):
-        """Same as connected, but takes HOLE names like 'c5'."""
+        # Same as connected, but takes HOLE names like 'c5' 
         return self.connected(hole_to_node(hole_a), hole_to_node(hole_b))
 
 
@@ -59,6 +59,11 @@ def merge_wires(wires):
 
 
 def load_circuit(filename):
-    """Load a circuit JSON file from the data folder."""
-    with open(DATA / filename) as f:
+    path = Path(filename)
+    if not path.exists():
+        path = DATA / filename
+    with open(path) as f:
         return json.load(f)
+
+def supply_shorted(pos_hole, neg_hole, uf):
+    return uf.holes_connected(pos_hole, neg_hole)
