@@ -5,8 +5,6 @@ from itertools import permutations, product
 
 from circuit.components import POLARISED, SYMMETRIC, UNITS
 
-VALUE_PENALTY = 0.5   # smaller than any wiring fault, so wiring always wins
-
 SEVERITY = {"supply_short": 0, "missing": 1, "extra": 1, "short": 2,
             "broken": 3, "reversed": 4, "value": 5, "unknown_value": 6}
 
@@ -65,20 +63,106 @@ def value_misses(expected, built, pairing, exp_values, built_values):
     return misses
 
 
-def best_match(expected, built, exp_values=None, built_values=None):
-    """Try every pairing and every allowed flip; return (score, pairing, flips)."""
-    exp_values, built_values = exp_values or {}, built_values or {}
+MAX_TRIES = 20_000   # above this many combinations, stop trying them all
+
+
+def cost(expected, built, pairing, flips, exp_values, built_values):
+    """(wiring faults, wrong values). Tuples compare left to right, so wiring always wins."""
+    return (score(*problems(expected, built, pairing, flips)),
+            value_misses(expected, built, pairing, exp_values, built_values))
+
+
+def pairings_by_kind(expected, built):
+    """
+    Every pairing where resistors only swap with resistors, LEDs with LEDs, etc.
+    That is (resistors)! x (leds)! x ... instead of (all parts)!.
+    """
+    groups = {}
+    for i, (_, kind, _) in enumerate(expected):
+        groups.setdefault(kind, []).append(i)
+    slots = [(design_idx, [j for j, b in enumerate(built) if b[1] == kind])
+             for kind, design_idx in groups.items()]
+    for choice in product(*(permutations(b) for _, b in slots)):
+        pairing = [None] * len(expected)
+        for (design_idx, _), chosen in zip(slots, choice):
+            for i, j in zip(design_idx, chosen):
+                pairing[i] = j
+        yield tuple(pairing)
+
+
+def count_tries(expected):
+    """How many (pairing, flips) combinations the full search would try."""
+    total, kinds = 1, {}
+    for _, kind, _ in expected:
+        kinds[kind] = kinds.get(kind, 0) + 1
+        total *= kinds[kind]          # builds up k! for each kind
+        if kind in SYMMETRIC:
+            total *= 2                # each symmetric part can be flipped
+    return total
+
+
+def exhaustive(expected, built, exp_values, built_values):
+    """Try everything. Always finds the best answer, only used when small."""
+    choices = [(False, True) if e[1] in SYMMETRIC else (False,) for e in expected]
     best = None
-    for pairing in permutations(range(len(built)), len(expected)):
-        if any(e[1] != built[j][1] for e, j in zip(expected, pairing)):
-            continue
-        misses = value_misses(expected, built, pairing, exp_values, built_values)
-        choices = [(False, True) if e[1] in SYMMETRIC else (False,) for e in expected]
+    for pairing in pairings_by_kind(expected, built):
         for flips in product(*choices):
-            s = score(*problems(expected, built, pairing, flips)) + VALUE_PENALTY * misses
-            if best is None or s < best[0]:
-                best = (s, pairing, flips)
+            c = cost(expected, built, pairing, flips, exp_values, built_values)
+            if best is None or c < best[0]:
+                best = (c, pairing, flips)
     return best
+
+
+def greedy_start(expected, built, exp_values, built_values):
+    """First guess: give each design part an unused built part of the same kind,
+    preferring one whose value matches."""
+    used, pairing = set(), []
+    for name, kind, _ in expected:
+        options = [j for j, b in enumerate(built) if b[1] == kind and j not in used]
+        options.sort(key=lambda j: value_matches(exp_values.get(name),
+                                                 built_values.get(built[j][0])) is not True)
+        used.add(options[0])
+        pairing.append(options[0])
+    return pairing
+
+
+def local_search(expected, built, exp_values, built_values):
+    """
+    Start from a guess, then keep making the single change (swap two same-kind
+    parts, or flip one symmetric part) that lowers the cost, until nothing helps.
+    Fast, but can stop at a 'good enough' answer instead of the very best.
+    """
+    pairing = greedy_start(expected, built, exp_values, built_values)
+    flips = [False] * len(expected)
+    best = cost(expected, built, pairing, flips, exp_values, built_values)
+    improved = True
+    while improved:
+        improved = False
+        for a in range(len(expected)):
+            moves = []
+            if expected[a][1] in SYMMETRIC:
+                f = flips.copy()
+                f[a] = not f[a]
+                moves.append((pairing, f))
+            for b in range(a + 1, len(expected)):
+                if expected[a][1] == expected[b][1]:
+                    p = pairing.copy()
+                    p[a], p[b] = p[b], p[a]
+                    moves.append((p, flips))
+            for p, f in moves:
+                c = cost(expected, built, p, f, exp_values, built_values)
+                if c < best:
+                    best, pairing, flips = c, p, f
+                    improved = True
+    return best, tuple(pairing), tuple(flips)
+
+
+def best_match(expected, built, exp_values=None, built_values=None):
+    """Return (cost, pairing, flips): the fairest reading of what the builder meant."""
+    exp_values, built_values = exp_values or {}, built_values or {}
+    if count_tries(expected) <= MAX_TRIES:
+        return exhaustive(expected, built, exp_values, built_values)
+    return local_search(expected, built, exp_values, built_values)
 
 
 def check(design, built):
