@@ -22,7 +22,7 @@ def run(design_file, built_file):
 
 def main():
     parser = argparse.ArgumentParser(description="Check a breadboard against its design")
-    parser.add_argument("design", help="design JSON, e.g. designs/led.json")
+    parser.add_argument("design", help="design JSON, e.g. design/led.json")
     parser.add_argument("built", help="built JSON, e.g. built/led_good.json")
     args = parser.parse_args()
     try:

@@ -64,6 +64,3 @@ def load_circuit(filename):
         path = DATA / filename
     with open(path) as f:
         return json.load(f)
-
-def supply_shorted(pos_hole, neg_hole, uf):
-    return uf.holes_connected(pos_hole, neg_hole)
