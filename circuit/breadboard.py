@@ -26,9 +26,11 @@ def hole_to_node(hole):
 class UnionFind:
     """Keeps track of which nodes have been joined together."""
 
+    # when calling the class makes an empty dictionary {} as the default.
     def __init__(self):
         self.parent = {}
 
+    # These below are 'functions' for the class done by uf.method_name (uf = UnionFind())
     def find(self, x):
         # Return the representative (root) of the group containing x.
         self.parent.setdefault(x, x)
